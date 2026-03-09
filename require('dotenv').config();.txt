@@ -1,0 +1,98 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const http = require('http');
+const { WebSocketServer } = require('ws');
+const path = require('path');
+
+const app = express();
+const server = http.createServer(app);
+
+const wss = new WebSocketServer({ server, path: '/ws' });
+const wsClients = new Set();
+
+wss.on('connection', (ws) => {
+    wsClients.add(ws);
+    ws.send(JSON.stringify({ type: 'connected', time: new Date().toISOString() }));
+    ws.on('close', () => wsClients.delete(ws));
+    ws.on('error', () => wsClients.delete(ws));
+});
+
+function broadcast(data) {
+    const msg = JSON.stringify(data);
+    wsClients.forEach(c => { if (c.readyState === 1) c.send(msg); });
+}
+app.set('broadcast', broadcast);
+
+app.use(cors());
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+app.use('/api/market', require('./routes/market'));
+app.use('/api/quotes', require('./routes/quotes'));
+app.use('/api/historical', require('./routes/historical'));
+app.use('/api/webhook', require('./routes/webhook'));
+app.use('/api/backtest', require('./routes/backtest'));
+app.use('/api/portfolio', require('./routes/portfolio'));
+
+app.get('/api/health', (req, res) => {
+    res.json({
+        status: 'online',
+        uptime: Math.floor(process.uptime()),
+        wsClients: wsClients.size,
+        timestamp: new Date().toISOString()
+    });
+});
+
+app.get('*', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+app.use((err, req, res, next) => {
+    console.error('[ERROR]', err.message);
+    res.status(500).json({ error: err.message });
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+    console.log('');
+    console.log('==================================================');
+    console.log('  B3 Trade View Pro - ONLINE');
+    console.log('  Abra no navegador: http://localhost:' + PORT);
+    console.log('==================================================');
+    console.log('');
+});
+
+const cache = require('./services/cache');
+const brapi = require('./services/brapi');
+
+const ASSETS = [
+    'PETR4','VALE3','ITUB4','BBDC4','ABEV3',
+    'WEGE3','MGLU3','BBAS3','RENT3','B3SA3',
+    'SUZB3','JBSS3','GGBR4','CSNA3','LREN3',
+    'HAPV3','RADL3','TOTS3','ELET3','CPLE6'
+];
+
+async function autoUpdate() {
+    try {
+        const quotes = await brapi.getMultipleQuotes(ASSETS);
+        if (quotes && quotes.length > 0) {
+            cache.set('all_quotes', quotes);
+            broadcast({
+                type: 'quotes_update',
+                data: quotes,
+                time: new Date().toISOString()
+            });
+        }
+    } catch (e) {
+        console.error('[AUTO]', e.message);
+    }
+}
+
+setInterval(() => {
+    const h = new Date().getHours();
+    const d = new Date().getDay();
+    if (d >= 1 && d <= 5 && h >= 10 && h < 18) autoUpdate();
+}, 30000);
+
+setTimeout(autoUpdate, 5000);
